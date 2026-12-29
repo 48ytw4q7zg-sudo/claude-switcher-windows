@@ -1,6 +1,5 @@
 //! 账号材料的读取、事务化写入（带回滚）与 settings env 注入。
 
-use std::cell::Cell;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -513,6 +512,7 @@ pub fn clean_live_account_for_new_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn merge_without_settings_clears_live_auth_and_preserves_unrelated_fields() {
