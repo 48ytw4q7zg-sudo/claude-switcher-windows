@@ -88,11 +88,16 @@ pub fn write_atomically_with_preflight(
     // 先以独占方式创建空文件并完成权限预处理，再写入秘密内容。
     // 这样即使 ACL 工具失败，已有凭据目标也不会被替换。
     let write_result = (|| -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        // Close the creation handle before ACL preflight so icacls can open the
+        // empty file to update its security descriptor on Windows.
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?,
+        );
         prepare(&tmp)?;
+        let mut file = fs::OpenOptions::new().write(true).open(&tmp)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         Ok(())
