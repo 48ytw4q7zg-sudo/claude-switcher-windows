@@ -48,24 +48,33 @@ pub fn write_password(password: &str) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     // 覆盖而非先删后写：remove+write 的窗口期崩溃会直接丢凭据。
-    crate::fsx::write_atomically(&path, password).map_err(|e| {
+    // 外置配置目录先收敛空临时文件 ACL，再写入 OAuth 内容；ACL 失败时旧目标保持不变。
+    let external_config = !imp::is_under_user_profile(&path);
+    let write_result = if external_config {
+        crate::fsx::write_atomically_with_preflight(&path, password, |temporary_path| {
+            if imp::secure_private_file(temporary_path) {
+                Ok(())
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "无法将临时凭据文件 ACL 收敛为当前用户和 SYSTEM",
+                ))
+            }
+        })
+    } else {
+        crate::fsx::write_atomically(&path, password)
+    };
+    write_result.map_err(|e| {
         format!(
             "写入 .credentials.json 失败: {}",
             crate::fsx::humanize_io_error(&e)
         )
     })?;
-    if !crate::platform::imp::is_under_user_profile(&path) {
-        if crate::platform::imp::secure_private_file(&path) {
-            crate::log_info(&format!(
-                "配置目录在用户 profile 之外，已收敛凭据文件权限：{}",
-                path.to_string_lossy()
-            ));
-        } else {
-            crate::log_error(&format!(
-                "凭据文件权限收敛失败（icacls 出错），该文件可能被同机其他账户读取：{}",
-                path.to_string_lossy()
-            ));
-        }
+    if external_config {
+        crate::log_info(&format!(
+            "外置配置目录中的凭据已在写入前收敛权限：{}",
+            path.to_string_lossy()
+        ));
     }
     Ok(())
 }
