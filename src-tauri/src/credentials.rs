@@ -191,8 +191,11 @@ mod tests {
             .args(["/grant", "*S-1-5-32-545:(OI)(CI)F"])
             .output()
             .expect("icacls must be available on the Windows CI runner");
-        assert!(inherited.status.success(), "failed to create inherited ACL fixture: {}",
-            String::from_utf8_lossy(&inherited.stderr));
+        assert!(
+            inherited.status.success(),
+            "failed to create inherited ACL fixture: {}",
+            String::from_utf8_lossy(&inherited.stderr)
+        );
 
         let whoami = crate::platform::imp::silent_command("whoami")
             .arg("/user")
@@ -200,27 +203,49 @@ mod tests {
             .expect("whoami must be available on the Windows CI runner");
         assert!(whoami.status.success());
         let identity = String::from_utf8_lossy(&whoami.stdout);
-        let user_sid = identity.split_whitespace().find(|part| part.starts_with("S-1-"))
+        let user_sid = identity
+            .split_whitespace()
+            .find(|part| part.starts_with("S-1-"))
             .expect("whoami must report the current user's SID")
             .to_string();
 
         write_password("synthetic-external-oauth-fixture").unwrap();
-        assert_eq!(read_password().unwrap().as_deref(), Some("synthetic-external-oauth-fixture"));
+        assert_eq!(
+            read_password().unwrap().as_deref(),
+            Some("synthetic-external-oauth-fixture")
+        );
 
         let path = credentials_path().unwrap();
         let escaped = path.to_string_lossy().replace('\'', "''");
         let script = format!("(Get-Acl -LiteralPath '{escaped}').Sddl");
         let acl = crate::platform::imp::silent_command("powershell")
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script])
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &script,
+            ])
             .output()
             .expect("Windows PowerShell must be available on the CI runner");
-        assert!(acl.status.success(), "Get-Acl failed: {}",
-            String::from_utf8_lossy(&acl.stderr));
+        assert!(
+            acl.status.success(),
+            "Get-Acl failed: {}",
+            String::from_utf8_lossy(&acl.stderr)
+        );
         let sddl = String::from_utf8_lossy(&acl.stdout);
-        assert!(sddl.contains(&user_sid), "credential ACL must retain the current user: {sddl}");
-        assert!(sddl.contains("S-1-5-18"), "credential ACL must retain SYSTEM: {sddl}");
-        assert!(!sddl.contains("S-1-5-32-545"),
-            "credential ACL must not inherit BUILTIN\\Users access: {sddl}");
+        assert!(
+            sddl.contains(&user_sid),
+            "credential ACL must retain the current user: {sddl}"
+        );
+        assert!(
+            sddl.contains("S-1-5-18"),
+            "credential ACL must retain SYSTEM: {sddl}"
+        );
+        assert!(
+            !sddl.contains("S-1-5-32-545"),
+            "credential ACL must not inherit BUILTIN\\Users access: {sddl}"
+        );
     }
 
     #[test]

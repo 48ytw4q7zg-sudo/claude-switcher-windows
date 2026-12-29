@@ -138,7 +138,12 @@ pub fn apply_account_material(
         clear_password: &mut clear_password,
     };
     apply_account_material_with_operations(
-        mode, claude_json, settings, keychain, rollback_from, &mut credential_operations,
+        mode,
+        claude_json,
+        settings,
+        keychain,
+        rollback_from,
+        &mut credential_operations,
     )
 }
 
@@ -728,10 +733,22 @@ mod tests {
 
         drop(operations);
         assert_eq!(new_credential_attempts, 1);
-        assert!(error.contains("已回滚"), "rollback should be reported as complete: {error}");
-        assert_eq!(read_json_optional(paths::claude_json_path().unwrap()).unwrap(), Some(old_claude));
-        assert_eq!(read_json_optional(paths::claude_settings_path().unwrap()).unwrap(), Some(old_settings));
-        assert_eq!(credentials::read_password().unwrap().as_deref(), Some("old-account-credential"));
+        assert!(
+            error.contains("已回滚"),
+            "rollback should be reported as complete: {error}"
+        );
+        assert_eq!(
+            read_json_optional(paths::claude_json_path().unwrap()).unwrap(),
+            Some(old_claude)
+        );
+        assert_eq!(
+            read_json_optional(paths::claude_settings_path().unwrap()).unwrap(),
+            Some(old_settings)
+        );
+        assert_eq!(
+            credentials::read_password().unwrap().as_deref(),
+            Some("old-account-credential")
+        );
     }
 
     #[test]
