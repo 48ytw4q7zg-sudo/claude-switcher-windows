@@ -126,7 +126,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          git grep -nE '^(<<<<<<<|=======|>>>>>>>)' -- ':!*.md'
+          git grep -nE '^(<<<<<<< |=======$|>>>>>>> )' -- ':!*.md'
           result=$?
           set -e
           if [ "$result" -eq 0 ]; then
