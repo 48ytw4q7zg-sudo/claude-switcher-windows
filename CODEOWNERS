@@ -1,0 +1,8 @@
+# Default reviewer
+* @48ytw4q7zg-sudo
+
+# Credential and configuration boundaries
+/src/ @48ytw4q7zg-sudo
+/src-tauri/ @48ytw4q7zg-sudo
+/scripts/ @48ytw4q7zg-sudo
+/.github/workflows/ @48ytw4q7zg-sudo
