@@ -320,10 +320,7 @@ fn is_claude_desktop_exe(exe: Option<&str>) -> bool {
         return true;
     }
     let name = lower.rsplit(['\\', '/']).next().unwrap_or("");
-    if lower.contains("\\windowsapps\\") && (name == "claude.exe" || name == "claude") {
-        return true;
-    }
-    false
+    lower.contains("\\windowsapps\\") && (name == "claude.exe" || name == "claude")
 }
 
 /// Claude Desktop 主进程与全部子进程的 PID 列表（含 renderer/gpu/utility，

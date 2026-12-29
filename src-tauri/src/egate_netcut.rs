@@ -945,85 +945,6 @@ fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cut_mode_parses_and_unknown_is_off() {
-        assert_eq!(CutMode::parse("firewall"), CutMode::Firewall);
-        assert_eq!(CutMode::parse(" NICS "), CutMode::Nics);
-        assert_eq!(CutMode::parse("off"), CutMode::Off);
-        // 未知值绝不能误断网。
-        assert_eq!(CutMode::parse("something-else"), CutMode::Off);
-        assert_eq!(CutMode::parse(""), CutMode::Off);
-        assert_eq!(CutMode::default(), CutMode::Off);
-    }
-
-    #[test]
-    fn cut_mode_labels_are_chinese() {
-        assert_eq!(CutMode::Off.label(), "不断网");
-        assert_eq!(CutMode::Firewall.label(), "防火墙全局阻断");
-        assert_eq!(CutMode::Nics.label(), "禁用物理网卡");
-    }
-
-    #[test]
-    fn off_mode_is_a_noop() {
-        let (ok, note) = cut(CutMode::Off);
-        assert!(ok);
-        assert!(note.contains("未执行断网"), "{note}");
-    }
-
-    #[test]
-    fn cut_state_round_trips() {
-        let state = CutState {
-            mode: "nics".to_string(),
-            firewall: true,
-            planned_adapters: vec!["以太网".to_string(), "WLAN".to_string()],
-            completed_adapters: vec!["以太网".to_string()],
-            adapter_snapshots: Vec::new(),
-            nics: Vec::new(),
-            since: 1_760_000_000,
-            phase: CutPhase::Applied,
-        };
-        let text = serde_json::to_string(&state).unwrap();
-        let back: CutState = serde_json::from_str(&text).unwrap();
-        assert_eq!(state, back);
-        // 旧账本缺 nics 字段时按空恢复（不 panic、不乱启用网卡）。
-        let legacy: CutState =
-            serde_json::from_str(r#"{"mode":"firewall","firewall":true,"since":1}"#).unwrap();
-        assert!(legacy.nics.is_empty());
-        assert!(legacy.adapters_to_restore().is_empty());
-    }
-
-    #[test]
-    fn ps_quote_escapes_single_quotes() {
-        assert_eq!(ps_quote("以太网"), "'以太网'");
-        assert_eq!(ps_quote("it's"), "'it''s'");
-    }
-
-    #[test]
-    fn cut_rule_name_is_product_scoped() {
-        // 恢复与自愈都按这个名字找规则，改名会留下删不掉的残留。
-        assert_eq!(CUT_RULE, "ClaudeSwitcher Egate Cut All");
-    }
-
-    /// **P0-I**：`nics` 档位必须被能力门控拦下（没有独立恢复执行器），
-    /// 而 `firewall` 档位不受影响。
-    #[test]
-    fn nics_mode_is_gated_but_firewall_is_not() {
-        assert!(matches!(
-            global_cut_capability(CutMode::Nics),
-            CutCapability::Unavailable(_)
-        ));
-        assert_eq!(
-            global_cut_capability(CutMode::Firewall),
-            CutCapability::Ready
-        );
-        assert_eq!(global_cut_capability(CutMode::Off), CutCapability::Ready);
-    }
-}
-
 /// **P0-15**：统一恢复报告。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecoveryReport {
@@ -1191,5 +1112,84 @@ pub fn restore_all() -> RecoveryReport {
         },
         failures,
         pending_resources: pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_mode_parses_and_unknown_is_off() {
+        assert_eq!(CutMode::parse("firewall"), CutMode::Firewall);
+        assert_eq!(CutMode::parse(" NICS "), CutMode::Nics);
+        assert_eq!(CutMode::parse("off"), CutMode::Off);
+        // 未知值绝不能误断网。
+        assert_eq!(CutMode::parse("something-else"), CutMode::Off);
+        assert_eq!(CutMode::parse(""), CutMode::Off);
+        assert_eq!(CutMode::default(), CutMode::Off);
+    }
+
+    #[test]
+    fn cut_mode_labels_are_chinese() {
+        assert_eq!(CutMode::Off.label(), "不断网");
+        assert_eq!(CutMode::Firewall.label(), "防火墙全局阻断");
+        assert_eq!(CutMode::Nics.label(), "禁用物理网卡");
+    }
+
+    #[test]
+    fn off_mode_is_a_noop() {
+        let (ok, note) = cut(CutMode::Off);
+        assert!(ok);
+        assert!(note.contains("未执行断网"), "{note}");
+    }
+
+    #[test]
+    fn cut_state_round_trips() {
+        let state = CutState {
+            mode: "nics".to_string(),
+            firewall: true,
+            planned_adapters: vec!["以太网".to_string(), "WLAN".to_string()],
+            completed_adapters: vec!["以太网".to_string()],
+            adapter_snapshots: Vec::new(),
+            nics: Vec::new(),
+            since: 1_760_000_000,
+            phase: CutPhase::Applied,
+        };
+        let text = serde_json::to_string(&state).unwrap();
+        let back: CutState = serde_json::from_str(&text).unwrap();
+        assert_eq!(state, back);
+        // 旧账本缺 nics 字段时按空恢复（不 panic、不乱启用网卡）。
+        let legacy: CutState =
+            serde_json::from_str(r#"{"mode":"firewall","firewall":true,"since":1}"#).unwrap();
+        assert!(legacy.nics.is_empty());
+        assert!(legacy.adapters_to_restore().is_empty());
+    }
+
+    #[test]
+    fn ps_quote_escapes_single_quotes() {
+        assert_eq!(ps_quote("以太网"), "'以太网'");
+        assert_eq!(ps_quote("it's"), "'it''s'");
+    }
+
+    #[test]
+    fn cut_rule_name_is_product_scoped() {
+        // 恢复与自愈都按这个名字找规则，改名会留下删不掉的残留。
+        assert_eq!(CUT_RULE, "ClaudeSwitcher Egate Cut All");
+    }
+
+    /// **P0-I**：`nics` 档位必须被能力门控拦下（没有独立恢复执行器），
+    /// 而 `firewall` 档位不受影响。
+    #[test]
+    fn nics_mode_is_gated_but_firewall_is_not() {
+        assert!(matches!(
+            global_cut_capability(CutMode::Nics),
+            CutCapability::Unavailable(_)
+        ));
+        assert_eq!(
+            global_cut_capability(CutMode::Firewall),
+            CutCapability::Ready
+        );
+        assert_eq!(global_cut_capability(CutMode::Off), CutCapability::Ready);
     }
 }
