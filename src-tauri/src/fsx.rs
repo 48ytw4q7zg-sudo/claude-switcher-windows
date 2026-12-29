@@ -207,8 +207,12 @@ mod tests {
         let error = write_atomically_with_preflight(&path, "new-secret", |tmp| {
             assert!(tmp.exists());
             assert_eq!(fs::metadata(tmp).unwrap().len(), 0);
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "ACL preflight denied"))
-        }).unwrap_err();
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "ACL preflight denied",
+            ))
+        })
+        .unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(fs::read_to_string(&path).unwrap(), "old-secret");
@@ -216,7 +220,11 @@ mod tests {
             .unwrap()
             .filter_map(|entry| entry.ok())
             .collect();
-        assert_eq!(files.len(), 1, "failed preflight must remove its empty temp file");
+        assert_eq!(
+            files.len(),
+            1,
+            "failed preflight must remove its empty temp file"
+        );
     }
 
     #[test]
@@ -228,7 +236,8 @@ mod tests {
         write_atomically_with_preflight(&path, "new-secret", |tmp| {
             observed_empty = fs::metadata(tmp)?.len() == 0;
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
 
         assert!(observed_empty);
         assert_eq!(fs::read_to_string(&path).unwrap(), "new-secret");
