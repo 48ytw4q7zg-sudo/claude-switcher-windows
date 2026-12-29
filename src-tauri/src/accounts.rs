@@ -1,5 +1,6 @@
 //! 账号材料的读取、事务化写入（带回滚）与 settings env 注入。
 
+use std::cell::Cell;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -706,10 +707,10 @@ mod tests {
             settings_json: Some(old_settings.clone()),
             keychain: Some("old-account-credential".to_string()),
         };
-        let mut new_credential_attempts = 0;
+        let new_credential_attempts = Cell::new(0);
         let mut write_password = |value: &str| {
             if value == "new-account-credential" {
-                new_credential_attempts += 1;
+                new_credential_attempts.set(new_credential_attempts.get() + 1);
                 Err("injected ACL preflight failure".to_string())
             } else {
                 credentials::write_password(value)
@@ -731,8 +732,7 @@ mod tests {
         )
         .unwrap_err();
 
-        drop(operations);
-        assert_eq!(new_credential_attempts, 1);
+        assert_eq!(new_credential_attempts.get(), 1);
         assert!(
             error.contains("已回滚"),
             "rollback should be reported as complete: {error}"
