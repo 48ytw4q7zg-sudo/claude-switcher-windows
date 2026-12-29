@@ -203,10 +203,14 @@ mod tests {
             .expect("whoami must be available on the Windows CI runner");
         assert!(whoami.status.success());
         let identity = String::from_utf8_lossy(&whoami.stdout);
-        let user_sid = identity
+        let user_line = identity
+            .lines()
+            .find(|line| line.contains("S-1-"))
+            .expect("whoami must report the current user's SID");
+        let user_name = user_line
             .split_whitespace()
-            .find(|part| part.starts_with("S-1-"))
-            .expect("whoami must report the current user's SID")
+            .next()
+            .expect("whoami must report the current user's name")
             .to_string();
 
         write_password("synthetic-external-oauth-fixture").unwrap();
@@ -216,35 +220,30 @@ mod tests {
         );
 
         let path = credentials_path().unwrap();
-        let escaped = path.to_string_lossy().replace('\'', "''");
-        let script = format!("(Get-Acl -LiteralPath '{escaped}').Sddl");
-        let acl = crate::platform::imp::silent_command("powershell")
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &script,
-            ])
+        // Read the actual file DACL with the Windows-native icacls utility.
+        // This avoids depending on PowerShell's optional Security module
+        // being importable in hosted runners.
+        let acl = crate::platform::imp::silent_command("icacls")
+            .arg(&path)
             .output()
-            .expect("Windows PowerShell must be available on the CI runner");
+            .expect("icacls must be available on the Windows CI runner");
         assert!(
             acl.status.success(),
-            "Get-Acl failed: {}",
+            "icacls failed: {}",
             String::from_utf8_lossy(&acl.stderr)
         );
-        let sddl = String::from_utf8_lossy(&acl.stdout);
+        let acl_text = String::from_utf8_lossy(&acl.stdout).to_lowercase();
         assert!(
-            sddl.contains(&user_sid),
-            "credential ACL must retain the current user: {sddl}"
+            acl_text.contains(&user_name.to_lowercase()),
+            "credential ACL must retain the current user ({user_name}): {acl_text}"
         );
         assert!(
-            sddl.contains("S-1-5-18"),
-            "credential ACL must retain SYSTEM: {sddl}"
+            acl_text.contains("system"),
+            "credential ACL must retain SYSTEM: {acl_text}"
         );
         assert!(
-            !sddl.contains("S-1-5-32-545"),
-            "credential ACL must not inherit BUILTIN\\Users access: {sddl}"
+            !acl_text.contains("builtin\\users"),
+            "credential ACL must not inherit BUILTIN\\Users access: {acl_text}"
         );
     }
 
