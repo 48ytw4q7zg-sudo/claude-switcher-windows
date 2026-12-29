@@ -48,24 +48,33 @@ pub fn write_password(password: &str) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     // 覆盖而非先删后写：remove+write 的窗口期崩溃会直接丢凭据。
-    crate::fsx::write_atomically(&path, password).map_err(|e| {
+    // 外置配置目录先收敛空临时文件 ACL，再写入 OAuth 内容；ACL 失败时旧目标保持不变。
+    let external_config = !imp::is_under_user_profile(&path);
+    let write_result = if external_config {
+        crate::fsx::write_atomically_with_preflight(&path, password, |temporary_path| {
+            if imp::secure_private_file(temporary_path) {
+                Ok(())
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "无法将临时凭据文件 ACL 收敛为当前用户和 SYSTEM",
+                ))
+            }
+        })
+    } else {
+        crate::fsx::write_atomically(&path, password)
+    };
+    write_result.map_err(|e| {
         format!(
             "写入 .credentials.json 失败: {}",
             crate::fsx::humanize_io_error(&e)
         )
     })?;
-    if !crate::platform::imp::is_under_user_profile(&path) {
-        if crate::platform::imp::secure_private_file(&path) {
-            crate::log_info(&format!(
-                "配置目录在用户 profile 之外，已收敛凭据文件权限：{}",
-                path.to_string_lossy()
-            ));
-        } else {
-            crate::log_error(&format!(
-                "凭据文件权限收敛失败（icacls 出错），该文件可能被同机其他账户读取：{}",
-                path.to_string_lossy()
-            ));
-        }
+    if external_config {
+        crate::log_info(&format!(
+            "外置配置目录中的凭据已在写入前收敛权限：{}",
+            path.to_string_lossy()
+        ));
     }
     Ok(())
 }
@@ -160,6 +169,81 @@ mod tests {
         assert_eq!(
             fs::read_to_string(target.join("preserve.txt")).unwrap(),
             "fixture"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn external_credentials_write_removes_inherited_broad_acl() {
+        let _lock = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let config = dir.path().join("external-config");
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let _home = crate::test_support::set_env("USERPROFILE", &profile);
+        let _config = crate::test_support::set_env("CLAUDE_CONFIG_DIR", &config);
+
+        // Give a broad local-users ACE to the directory. The credential temp
+        // file inherits it unless secure_private_file removes inherited access.
+        let inherited = crate::platform::imp::silent_command("icacls")
+            .arg(&config)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)F"])
+            .output()
+            .expect("icacls must be available on the Windows CI runner");
+        assert!(
+            inherited.status.success(),
+            "failed to create inherited ACL fixture: {}",
+            String::from_utf8_lossy(&inherited.stderr)
+        );
+
+        let whoami = crate::platform::imp::silent_command("whoami")
+            .arg("/user")
+            .output()
+            .expect("whoami must be available on the Windows CI runner");
+        assert!(whoami.status.success());
+        let identity = String::from_utf8_lossy(&whoami.stdout);
+        let user_line = identity
+            .lines()
+            .find(|line| line.contains("S-1-"))
+            .expect("whoami must report the current user's SID");
+        let user_name = user_line
+            .split_whitespace()
+            .next()
+            .expect("whoami must report the current user's name")
+            .to_string();
+
+        write_password("synthetic-external-oauth-fixture").unwrap();
+        assert_eq!(
+            read_password().unwrap().as_deref(),
+            Some("synthetic-external-oauth-fixture")
+        );
+
+        let path = credentials_path().unwrap();
+        // Read the actual file DACL with the Windows-native icacls utility.
+        // This avoids depending on PowerShell's optional Security module
+        // being importable in hosted runners.
+        let acl = crate::platform::imp::silent_command("icacls")
+            .arg(&path)
+            .output()
+            .expect("icacls must be available on the Windows CI runner");
+        assert!(
+            acl.status.success(),
+            "icacls failed: {}",
+            String::from_utf8_lossy(&acl.stderr)
+        );
+        let acl_text = String::from_utf8_lossy(&acl.stdout).to_lowercase();
+        assert!(
+            acl_text.contains(&user_name.to_lowercase()),
+            "credential ACL must retain the current user ({user_name}): {acl_text}"
+        );
+        assert!(
+            acl_text.contains("system"),
+            "credential ACL must retain SYSTEM: {acl_text}"
+        );
+        assert!(
+            !acl_text.contains("builtin\\users"),
+            "credential ACL must not inherit BUILTIN\\Users access: {acl_text}"
         );
     }
 

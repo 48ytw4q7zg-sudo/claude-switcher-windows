@@ -56,7 +56,19 @@ pub fn retry_io<T>(f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 /// - **符号链接解析**：若目标本身是链接（symlink/junction/硬链接），直接 rename
 ///   会把链接替换成普通文件、隔离就断了。先解析到真实路径再写。
 pub fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
-    // 目标若是符号链接，写到链接指向的真实文件上（否则 rename 会替换掉链接本身）。
+    write_atomically_with_preflight(path, contents, |_| Ok(()))
+}
+
+/// 原子写入前允许对空临时文件执行权限预处理。
+///
+/// 预处理在任何敏感内容写入之前执行；若失败，临时文件会被清理，
+/// 已存在的目标文件保持原样。用于外置 Claude 配置目录中的 OAuth 凭据。
+pub fn write_atomically_with_preflight(
+    path: &Path,
+    contents: &str,
+    prepare: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    // 目标若是符号链接，写到链接指向的真实路径上（否则 rename 会替换掉链接本身）。
     let resolved = resolve_if_link(path);
     let path = resolved.as_path();
 
@@ -73,13 +85,19 @@ pub fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
         uuid::Uuid::new_v4().simple()
     ));
 
-    // 写临时文件：用写模式打开，写完立刻 sync 落盘（凭据文件丢不起）。
+    // 先以独占方式创建空文件并完成权限预处理，再写入秘密内容。
+    // 这样即使 ACL 工具失败，已有凭据目标也不会被替换。
     let write_result = (|| -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
+        // Close the creation handle before ACL preflight so icacls can open the
+        // empty file to update its security descriptor on Windows.
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?,
+        );
+        prepare(&tmp)?;
+        let mut file = fs::OpenOptions::new().write(true).open(&tmp)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         Ok(())
@@ -95,6 +113,7 @@ pub fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
     }
     result
 }
+
 /// 用备份文件的内容**原子**恢复目标文件，并回读校验。
 ///
 /// 用于回滚已提交的配置文件：直接 `fs::copy` 覆盖会留下截断窗口，
@@ -182,6 +201,51 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(leftovers.len(), 1, "目录里应只剩目标文件: {leftovers:?}");
+    }
+
+    #[test]
+    fn preflight_failure_preserves_existing_target_and_cleans_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".credentials.json");
+        fs::write(&path, "old-secret").unwrap();
+
+        let error = write_atomically_with_preflight(&path, "new-secret", |tmp| {
+            assert!(tmp.exists());
+            assert_eq!(fs::metadata(tmp).unwrap().len(), 0);
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "ACL preflight denied",
+            ))
+        })
+        .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old-secret");
+        let files: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .collect();
+        assert_eq!(
+            files.len(),
+            1,
+            "failed preflight must remove its empty temp file"
+        );
+    }
+
+    #[test]
+    fn preflight_runs_before_new_content_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".credentials.json");
+        let mut observed_empty = false;
+
+        write_atomically_with_preflight(&path, "new-secret", |tmp| {
+            observed_empty = fs::metadata(tmp)?.len() == 0;
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(observed_empty);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new-secret");
     }
 
     #[test]
