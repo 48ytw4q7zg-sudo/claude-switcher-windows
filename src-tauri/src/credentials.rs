@@ -172,6 +172,57 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn external_credentials_write_removes_inherited_broad_acl() {
+        let _lock = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let config = dir.path().join("external-config");
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let _home = crate::test_support::set_env("USERPROFILE", &profile);
+        let _config = crate::test_support::set_env("CLAUDE_CONFIG_DIR", &config);
+
+        // Give a broad local-users ACE to the directory. The credential temp
+        // file inherits it unless secure_private_file removes inherited access.
+        let inherited = crate::platform::imp::silent_command("icacls")
+            .arg(&config)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)F"])
+            .output()
+            .expect("icacls must be available on the Windows CI runner");
+        assert!(inherited.status.success(), "failed to create inherited ACL fixture: {}",
+            String::from_utf8_lossy(&inherited.stderr));
+
+        let whoami = crate::platform::imp::silent_command("whoami")
+            .arg("/user")
+            .output()
+            .expect("whoami must be available on the Windows CI runner");
+        assert!(whoami.status.success());
+        let identity = String::from_utf8_lossy(&whoami.stdout);
+        let user_sid = identity.split_whitespace().find(|part| part.starts_with("S-1-"))
+            .expect("whoami must report the current user's SID")
+            .to_string();
+
+        write_password("synthetic-external-oauth-fixture").unwrap();
+        assert_eq!(read_password().unwrap().as_deref(), Some("synthetic-external-oauth-fixture"));
+
+        let path = credentials_path().unwrap();
+        let escaped = path.to_string_lossy().replace('\'', "''");
+        let script = format!("(Get-Acl -LiteralPath '{escaped}').Sddl");
+        let acl = crate::platform::imp::silent_command("powershell")
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+            .expect("Windows PowerShell must be available on the CI runner");
+        assert!(acl.status.success(), "Get-Acl failed: {}",
+            String::from_utf8_lossy(&acl.stderr));
+        let sddl = String::from_utf8_lossy(&acl.stdout);
+        assert!(sddl.contains(&user_sid), "credential ACL must retain the current user: {sddl}");
+        assert!(sddl.contains("S-1-5-18"), "credential ACL must retain SYSTEM: {sddl}");
+        assert!(!sddl.contains("S-1-5-32-545"),
+            "credential ACL must not inherit BUILTIN\\Users access: {sddl}");
+    }
+
     #[test]
     fn clearing_credentials_removes_a_file_and_is_idempotent() {
         let _lock = crate::test_support::env_lock();

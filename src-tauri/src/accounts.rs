@@ -67,15 +67,23 @@ pub enum WriteMode {
     FullReplace,
 }
 
-fn rollback_account_material(snapshot: &BackupSnapshot) -> Vec<String> {
+struct CredentialOperations<'a> {
+    write_password: &'a mut dyn FnMut(&str) -> Result<(), String>,
+    clear_password: &'a mut dyn FnMut() -> Result<(), String>,
+}
+
+fn rollback_account_material(
+    snapshot: &BackupSnapshot,
+    credential_operations: &mut CredentialOperations<'_>,
+) -> Vec<String> {
     let mut failures = Vec::new();
 
     // 顺序有意为之：先还原凭据（身份核心），再还原 JSON。
     // 反过来的话，若凭据写失败就会留下「旧账号 JSON + 新账号凭据」的错配态，
     // 比不回滚更糟；先还原凭据至少保证身份一致。
     let keychain_result = match &snapshot.keychain {
-        Some(password) => credentials::write_password(password),
-        None => credentials::clear_password(),
+        Some(password) => (credential_operations.write_password)(password),
+        None => (credential_operations.clear_password)(),
     };
     if let Err(e) = keychain_result {
         failures.push(format!("还原{CREDENTIAL_STORE_LABEL}失败: {e}"));
@@ -123,8 +131,31 @@ pub fn apply_account_material(
     keychain: Option<&str>,
     rollback_from: &BackupSnapshot,
 ) -> Result<(), String> {
-    fn fail_with_rollback(reason: String, rollback_from: &BackupSnapshot) -> String {
-        let failures = rollback_account_material(rollback_from);
+    let mut write_password: fn(&str) -> Result<(), String> = credentials::write_password;
+    let mut clear_password: fn() -> Result<(), String> = credentials::clear_password;
+    let mut credential_operations = CredentialOperations {
+        write_password: &mut write_password,
+        clear_password: &mut clear_password,
+    };
+    apply_account_material_with_operations(
+        mode, claude_json, settings, keychain, rollback_from, &mut credential_operations,
+    )
+}
+
+fn apply_account_material_with_operations(
+    mode: WriteMode,
+    claude_json: Option<&Value>,
+    settings: Option<&Value>,
+    keychain: Option<&str>,
+    rollback_from: &BackupSnapshot,
+    credential_operations: &mut CredentialOperations<'_>,
+) -> Result<(), String> {
+    fn fail_with_rollback(
+        reason: String,
+        rollback_from: &BackupSnapshot,
+        credential_operations: &mut CredentialOperations<'_>,
+    ) -> String {
+        let failures = rollback_account_material(rollback_from, credential_operations);
         if failures.is_empty() {
             format!("{reason}；已回滚到操作前状态")
         } else {
@@ -141,6 +172,7 @@ pub fn apply_account_material(
                     return Err(fail_with_rollback(
                         format!("定位 ~/.claude.json 失败: {e}"),
                         rollback_from,
+                        credential_operations,
                     ))
                 }
             };
@@ -150,6 +182,7 @@ pub fn apply_account_material(
                     return Err(fail_with_rollback(
                         format!("读取 live ~/.claude.json 失败: {e}"),
                         rollback_from,
+                        credential_operations,
                     ))
                 }
             };
@@ -158,6 +191,7 @@ pub fn apply_account_material(
                 return Err(fail_with_rollback(
                     format!("写入 ~/.claude.json 失败: {e}"),
                     rollback_from,
+                    credential_operations,
                 ));
             }
         }
@@ -168,6 +202,7 @@ pub fn apply_account_material(
                     return Err(fail_with_rollback(
                         format!("定位 ~/.claude.json 失败: {e}"),
                         rollback_from,
+                        credential_operations,
                     ))
                 }
             };
@@ -175,6 +210,7 @@ pub fn apply_account_material(
                 return Err(fail_with_rollback(
                     format!("写入 ~/.claude.json 失败: {e}"),
                     rollback_from,
+                    credential_operations,
                 ));
             }
         }
@@ -185,6 +221,7 @@ pub fn apply_account_material(
                     return Err(fail_with_rollback(
                         format!("定位 ~/.claude.json 失败: {e}"),
                         rollback_from,
+                        credential_operations,
                     ))
                 }
             };
@@ -193,6 +230,7 @@ pub fn apply_account_material(
                     return Err(fail_with_rollback(
                         format!("删除 ~/.claude.json 失败: {}", fsx::humanize_io_error(&e)),
                         rollback_from,
+                        credential_operations,
                     ));
                 }
             }
@@ -209,6 +247,7 @@ pub fn apply_account_material(
                     return Err(fail_with_rollback(
                         format!("定位 ~/.claude/settings.json 失败: {e}"),
                         rollback_from,
+                        credential_operations,
                     ))
                 }
             };
@@ -216,6 +255,7 @@ pub fn apply_account_material(
                 return Err(fail_with_rollback(
                     format!("写入 ~/.claude/settings.json 失败: {e}"),
                     rollback_from,
+                    credential_operations,
                 ));
             }
         }
@@ -226,6 +266,7 @@ pub fn apply_account_material(
                     return Err(fail_with_rollback(
                         format!("定位 ~/.claude/settings.json 失败: {e}"),
                         rollback_from,
+                        credential_operations,
                     ))
                 }
             };
@@ -237,6 +278,7 @@ pub fn apply_account_material(
                             fsx::humanize_io_error(&e)
                         ),
                         rollback_from,
+                        credential_operations,
                     ));
                 }
             }
@@ -255,6 +297,7 @@ pub fn apply_account_material(
                 return Err(fail_with_rollback(
                     format!("清除上一账号的认证设置失败: {error}"),
                     rollback_from,
+                    credential_operations,
                 ));
             }
         }
@@ -263,18 +306,20 @@ pub fn apply_account_material(
     // ── 凭据 ──
     match (mode, keychain) {
         (_, Some(password)) => {
-            if let Err(e) = credentials::write_password(password) {
+            if let Err(e) = (credential_operations.write_password)(password) {
                 return Err(fail_with_rollback(
                     format!("写入{CREDENTIAL_STORE_LABEL}失败: {e}"),
                     rollback_from,
+                    credential_operations,
                 ));
             }
         }
         (WriteMode::FullReplace, None) => {
-            if let Err(e) = credentials::clear_password() {
+            if let Err(e) = (credential_operations.clear_password)() {
                 return Err(fail_with_rollback(
                     format!("清空{CREDENTIAL_STORE_LABEL}失败: {e}"),
                     rollback_from,
+                    credential_operations,
                 ));
             }
         }
@@ -629,6 +674,64 @@ mod tests {
             settings2["permissions"]["defaultMode"],
             json!("bypassPermissions")
         );
+    }
+
+    #[test]
+    fn credential_write_failure_restores_old_credential_and_account_files() {
+        let _lock = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let config = dir.path().join("external-config");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        let _home = crate::test_support::set_env("USERPROFILE", &profile);
+        let _config = crate::test_support::set_env("CLAUDE_CONFIG_DIR", &config);
+
+        let old_claude = json!({ "userID": "old-account", "other": "preserve-old" });
+        let old_settings = json!({ "env": { "CUSTOM_KEEP": "old-value" }, "theme": "dark" });
+        let new_claude = json!({ "userID": "new-account" });
+        let new_settings = json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "new-account-token" } });
+
+        write_json_pretty(paths::claude_json_path().unwrap(), &old_claude).unwrap();
+        write_json_pretty(paths::claude_settings_path().unwrap(), &old_settings).unwrap();
+        credentials::write_password("old-account-credential").unwrap();
+
+        let rollback = BackupSnapshot {
+            claude_json: Some(old_claude.clone()),
+            settings_json: Some(old_settings.clone()),
+            keychain: Some("old-account-credential".to_string()),
+        };
+        let mut new_credential_attempts = 0;
+        let mut write_password = |value: &str| {
+            if value == "new-account-credential" {
+                new_credential_attempts += 1;
+                Err("injected ACL preflight failure".to_string())
+            } else {
+                credentials::write_password(value)
+            }
+        };
+        let mut clear_password: fn() -> Result<(), String> = credentials::clear_password;
+        let mut operations = CredentialOperations {
+            write_password: &mut write_password,
+            clear_password: &mut clear_password,
+        };
+
+        let error = apply_account_material_with_operations(
+            WriteMode::FullReplace,
+            Some(&new_claude),
+            Some(&new_settings),
+            Some("new-account-credential"),
+            &rollback,
+            &mut operations,
+        )
+        .unwrap_err();
+
+        drop(operations);
+        assert_eq!(new_credential_attempts, 1);
+        assert!(error.contains("已回滚"), "rollback should be reported as complete: {error}");
+        assert_eq!(read_json_optional(paths::claude_json_path().unwrap()).unwrap(), Some(old_claude));
+        assert_eq!(read_json_optional(paths::claude_settings_path().unwrap()).unwrap(), Some(old_settings));
+        assert_eq!(credentials::read_password().unwrap().as_deref(), Some("old-account-credential"));
     }
 
     #[test]
