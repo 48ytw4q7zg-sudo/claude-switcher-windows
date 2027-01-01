@@ -20,12 +20,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Update the conflicting compatible indexmap lock selection
+      - name: Refresh the maintained YAML compatibility crate and its lock graph
         working-directory: src-tauri
         run: |
           set -euo pipefail
-          cargo update -p memchr@2.8.1 --precise 2.8.3
-          cargo update -p indexmap@2.14.0 --precise 2.14.2
+          cargo update -p yaml_serde
       - name: Verify Cargo.lock resolves without modifying it
         working-directory: src-tauri
         run: cargo metadata --format-version 1 --locked > /dev/null
