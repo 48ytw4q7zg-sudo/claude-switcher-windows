@@ -569,13 +569,53 @@ pub fn encrypt_keychain_field(value: &str) -> Result<String, String> {
 
 // ───────────────────────── store 读写 ─────────────────────────
 
+/// 仅将明确的 NotFound 视为首次运行。权限/IO 错误、目录和符号链接都必须失败，
+/// 否则后续普通写入可能把一个不可读的现有账号库覆盖成空库。
+fn store_file_exists_and_is_regular(path: &std::path::Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(format!(
+                    "账号库路径「{}」是符号链接，已拒绝读取或覆盖",
+                    path.display()
+                ));
+            }
+            if !metadata.is_file() {
+                return Err(format!(
+                    "账号库路径「{}」不是普通文件，已拒绝读取或覆盖",
+                    path.display()
+                ));
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!(
+            "无法检查账号库路径「{}」：{}",
+            path.display(),
+            crate::fsx::humanize_io_error(&error)
+        )),
+    }
+}
+
+fn read_store_file(path: &std::path::Path) -> Result<Option<String>, String> {
+    if !store_file_exists_and_is_regular(path)? {
+        return Ok(None);
+    }
+    std::fs::read_to_string(path).map(Some).map_err(|error| {
+        format!(
+            "无法读取账号库「{}」：{}",
+            path.display(),
+            crate::fsx::humanize_io_error(&error)
+        )
+    })
+}
+
 pub fn load_store() -> Result<Store, String> {
     paths::ensure_app_dirs()?;
     let path = paths::store_path()?;
-    if !path.exists() {
+    let Some(raw) = read_store_file(&path)? else {
         return Ok(Store::default());
-    }
-    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    };
     let mut store: Store =
         serde_json::from_str(&raw).map_err(|e| format!("store.private.json 解析失败: {e}"))?;
 
@@ -686,6 +726,8 @@ pub fn restore_auth_settings(settings: &mut Option<Value>, auth: Option<Value>) 
 pub fn save_store(store: &Store) -> Result<(), String> {
     paths::ensure_app_dirs()?;
     let path = paths::store_path()?;
+    // 即使从事务专用入口直接调用 save_store，也不允许把符号链接或目录当账本覆盖。
+    store_file_exists_and_is_regular(&path)?;
 
     // 在 clone 上加密，不污染调用方内存里的明文。
     let mut to_persist = store.clone();
@@ -878,10 +920,9 @@ pub struct LightProfile {
 /// uuid/email 优先取 `meta`，回退 `claude_json.oauthAccount`（老账号 meta 可能为空）。
 pub fn read_lightweight() -> Result<(Vec<LightProfile>, Option<String>), String> {
     let path = paths::store_path()?;
-    if !path.exists() {
+    let Some(raw) = read_store_file(&path)? else {
         return Ok((Vec::new(), None));
-    }
-    let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    };
     let value: Value =
         serde_json::from_str(&raw).map_err(|e| format!("store.private.json 解析失败: {e}"))?;
     let current_id = value
@@ -973,6 +1014,70 @@ mod tests {
             encrypt_keychain_field(&cipher_text).unwrap(),
             cipher_text,
             "已是密文的值应透传，不二次加密"
+        );
+    }
+
+    #[test]
+    fn load_store_only_treats_explicit_not_found_as_first_run() {
+        let _env_lock = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("创建临时 HOME");
+        let _home = crate::test_support::set_env("USERPROFILE", dir.path());
+        let store = load_store().expect("缺失账号库应按首次运行初始化");
+        assert!(store.profiles.is_empty());
+    }
+
+    #[test]
+    fn load_store_rejects_directory_instead_of_returning_an_empty_store() {
+        let _env_lock = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("创建临时 HOME");
+        let _home = crate::test_support::set_env("USERPROFILE", dir.path());
+        paths::ensure_app_dirs().expect("创建应用目录");
+        let store_path = paths::store_path().expect("账号库路径");
+        std::fs::create_dir(&store_path).expect("将账号库路径设为目录");
+        let error = load_store().expect_err("目录不能被视为空账号库");
+        assert!(
+            error.contains("不是普通文件"),
+            "应明确报告类型错误: {error}"
+        );
+        assert!(store_path.is_dir(), "失败路径必须保留，不能被覆盖");
+    }
+
+    #[test]
+    fn load_store_rejects_malformed_json_without_replacing_it() {
+        let _env_lock = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("创建临时 HOME");
+        let _home = crate::test_support::set_env("USERPROFILE", dir.path());
+        paths::ensure_app_dirs().expect("创建应用目录");
+        let store_path = paths::store_path().expect("账号库路径");
+        let original = b"{not-json";
+        std::fs::write(&store_path, original).expect("写入损坏测试样本");
+        let error = load_store().expect_err("损坏 JSON 必须阻止加载");
+        assert!(error.contains("解析失败"), "应报告 JSON 解析错误: {error}");
+        assert_eq!(
+            std::fs::read(&store_path).unwrap(),
+            original,
+            "损坏源文件必须原样保留"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn load_store_rejects_a_file_symlink() {
+        use std::os::windows::fs::symlink_file;
+
+        let _env_lock = crate::test_support::env_lock();
+        let dir = tempfile::tempdir().expect("创建临时 HOME");
+        let _home = crate::test_support::set_env("USERPROFILE", dir.path());
+        paths::ensure_app_dirs().expect("创建应用目录");
+        let target = dir.path().join("external-store.json");
+        std::fs::write(&target, r#"{"profiles":[]}"#).expect("外部目标");
+        let store_path = paths::store_path().expect("账号库路径");
+        symlink_file(&target, &store_path).expect("创建符号链接");
+        let error = load_store().expect_err("符号链接不能成为账号库");
+        assert!(error.contains("符号链接"), "应明确报告符号链接: {error}");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            r#"{"profiles":[]}"#
         );
     }
 
