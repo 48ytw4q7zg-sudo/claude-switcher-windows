@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   check:
-    name: Check and Build
+    name: Check and Build (${{ matrix.os }})
     permissions:
-      contents: write (${{ matrix.os }})
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -29,6 +29,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          persist-credentials: true
 
       - name: Setup Node
         uses: actions/setup-node@v4
