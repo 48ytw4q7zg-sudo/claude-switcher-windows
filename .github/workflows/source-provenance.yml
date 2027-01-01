@@ -1,0 +1,67 @@
+name: Source release provenance
+
+on:
+  push:
+    tags:
+      - "*"
+
+permissions:
+  contents: read
+
+jobs:
+  source-provenance:
+    name: Archive and attest the exact tagged source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create a deterministic source archive and manifest
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ github.repository }}
+          SOURCE_REF: ${{ github.ref }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/source-provenance"
+          mkdir -p "$out"
+          name="${SOURCE_REPOSITORY##*/}"
+          git archive --format=tar --prefix="$name-$SOURCE_SHA/" "$SOURCE_SHA" | gzip -n > "$out/source.tar.gz"
+          digest="$(sha256sum "$out/source.tar.gz" | awk '{print $1}')"
+          printf '%s  %s\n' "$digest" "source.tar.gz" > "$out/SHA256SUMS"
+          python - "$out/source-manifest.json" "$SOURCE_REPOSITORY" "$SOURCE_REF" "$SOURCE_SHA" "$digest" <<'PY'
+          import json, pathlib, sys
+          target, repository, ref, commit, digest = sys.argv[1:]
+          pathlib.Path(target).write_text(json.dumps({
+              "schemaVersion": 1,
+              "repository": repository,
+              "ref": ref,
+              "commit": commit,
+              "archive": "source.tar.gz",
+              "sha256": digest,
+              "createdBy": "GitHub Actions source-provenance workflow"
+          }, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat "$out/SHA256SUMS"
+          cat "$out/source-manifest.json"
+      - name: Attest the tagged source archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ runner.temp }}/source-provenance/source.tar.gz
+      - name: Preserve provenance bundle as a workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: source-provenance-${{ github.sha }}
+          path: ${{ runner.temp }}/source-provenance/
+          if-no-files-found: error
+          retention-days: 90
