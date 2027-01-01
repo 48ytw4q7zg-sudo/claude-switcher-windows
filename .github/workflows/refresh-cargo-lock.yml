@@ -24,7 +24,7 @@ jobs:
         working-directory: src-tauri
         run: |
           set -euo pipefail
-          cargo update -p yaml_serde
+          cargo update
       - name: Verify Cargo.lock resolves without modifying it
         working-directory: src-tauri
         run: cargo metadata --format-version 1 --locked > /dev/null
