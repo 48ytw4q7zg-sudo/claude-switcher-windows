@@ -1,0 +1,35 @@
+name: Dependency vulnerability scan (OSV)
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+concurrency:
+  group: osv-scan-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-scan:
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428
+    with:
+      scan-args: |-
+        --recursive
+        ./
+      upload-sarif: true
+      # Initial baseline mode: publish findings without blocking unrelated PRs.
+      # After triage/remediation, change to true for a blocking security gate.
+      fail-on-vuln: false
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
