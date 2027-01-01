@@ -22,7 +22,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: Update the conflicting compatible indexmap lock selection
         working-directory: src-tauri
-        run: cargo update -p indexmap --precise 2.14.2
+        run: cargo update -p indexmap@2.14.0 --precise 2.14.2
       - name: Verify Cargo.lock resolves without modifying it
         working-directory: src-tauri
         run: cargo metadata --format-version 1 --locked > /dev/null
