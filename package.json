@@ -10,7 +10,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.12.4",
+    "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-opener": "^2.7.2",
     "lucide-react": "^0.562.0",
     "react": "^19.1.0",
@@ -22,6 +22,17 @@
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
     "typescript": "~5.8.3",
-    "vite": "^7.0.4"
+    "vite": "^7.3.8"
+  },
+  "overrides": {
+    "browserslist": "4.29.3",
+    "nanoid": "3.3.18",
+    "postcss": "8.5.27",
+    "source-map-js": "1.2.2",
+    "baseline-browser-mapping": "2.11.27",
+    "esbuild": "0.28.1",
+    "nanoid@^3": "3.3.18",
+    "semver@6": "6.3.2",
+    "semver@7": "7.8.6"
   }
 }
