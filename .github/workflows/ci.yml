@@ -14,7 +14,9 @@ concurrency:
 
 jobs:
   check:
-    name: Check and Build (${{ matrix.os }})
+    name: Check and Build
+    permissions:
+      contents: write (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -45,8 +47,28 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
+      - name: Refresh npm lockfile for dependency security updates
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          npm install --package-lock-only --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git add package-lock.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore(deps): refresh npm lockfile"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push origin "HEAD:$env:GITHUB_HEAD_REF"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
 
       - name: Frontend build
         run: npm run build
